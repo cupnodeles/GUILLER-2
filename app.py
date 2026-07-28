@@ -143,7 +143,7 @@ def _compute_action_code(df: pd.DataFrame) -> pd.Series:
 
 def _compute_reason_code(df: pd.DataFrame) -> pd.Series:
     remarks   = _get_col(df, 'Remark').astype(str)
-    extracted = remarks.str.extract(r"RFD:(.*?)\|", expand=False)
+    extracted = remarks.str.extract(r"RFD\s*:\s*(.*?)\s*\|", expand=False)
     return extracted.str.replace("*", "", regex=False).str.strip().fillna("")
 
 
