@@ -17,6 +17,8 @@ import pandas as pd
 import streamlit as st
 
 import references as refs
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 st.set_page_config(page_title="OneProd", layout="wide")
 
@@ -43,7 +45,13 @@ BATCH_SIZE      = 49_998
 UNDO_LIMIT      = 20
 TEXT_COLUMNS    = ["Application_Id", "Customer_Id"]   # prevent Excel scientific notation
 UNCONFIRMED_FIELDS = ['Reminder_Mode', 'Contacted_By']
-
+FILENAME_PREFIX = "CC"
+FILENAME_SUFFIX = "X_Madrid_Batch"
+HEADER_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
+HEADER_FONT = Font(bold=True, color="FFFFFF")
+COLUMN_WIDTH_OVERRIDES = {
+    "Remarks": 30,
+}
 
 # ---------------------------------------------------------------------------
 # SESSION STATE DEFAULTS
@@ -147,33 +155,53 @@ def _compute_reason_code(df: pd.DataFrame) -> pd.Series:
     return extracted.str.replace("*", "", regex=False).str.strip().fillna("")
 
 
-def map_drr_to_oneprod(df: pd.DataFrame) -> pd.DataFrame:
+def map_drr_to_oneprod(df: pd.DataFrame, progress_cb=None) -> pd.DataFrame:
     out = pd.DataFrame(index=df.index)
+    total_steps = 10
+
+    def tick(step, message):
+        if progress_cb:
+            progress_cb(step, total_steps, message)
 
     out['Financier_Id']     = "BPI CARDS"
     out['User_Id']          = "NDF"
     out['Contact_Mode']     = "NA"
     out['Person_Contacted'] = "NA"
     out['Place_Contacted']  = "NA"
+    tick(1, "Setting constant fields...")
+
     out['Currency']         = "PHP"
     out['Next_Action_Time'] = "00:00"
+    tick(2, "Setting constant fields...")
 
     out['Next_Action_Date'] = _get_col(df, 'Date')
     out['Application_Id']   = "000" + _get_col(df, 'Account No.').astype(str)
     out['Customer_Id']      = _get_col(df, 'Account No.')
+    tick(3, "Mapping identifiers...")
+
     out['Action_Date']      = _get_col(df, 'Date')
     out['Remarks']          = _get_col(df, 'Remark')
+    tick(4, "Mapping dates and remarks...")
 
     out['Action_Time']   = _compute_action_time(df)
+    tick(5, "Parsing action time...")
+
     out['Action_Amount'] = _compute_action_amount(df)
+    tick(6, "Computing action amount...")
+
     out['Action_Code']   = _compute_action_code(df)
+    tick(7, "Looking up action codes...")
+
     out['REASON CODE']   = _compute_reason_code(df)
+    tick(8, "Extracting reason codes...")
 
     for col in UNCONFIRMED_FIELDS:
         out[col] = ""
+    tick(9, "Setting unconfirmed fields...")
 
     out['DESCRIPTION']    = out['REASON CODE'].map(_ref("REASON_CODE")).fillna("")
     out['_status_source'] = _get_col(df, 'Status')
+    tick(10, "Finalizing descriptions...")
 
     return out[ONEPROD_COLUMNS + ['_status_source']]
 
@@ -250,16 +278,15 @@ def _sanitize_date_for_filename(date_str: str) -> str:
         return re.sub(r"\D", "", str(date_str))
 
 
-def build_batch_filename(prefix: str, date_str: str, batch_num: int) -> str:
+def build_batch_filename(date_str: str, batch_num: int) -> str:
     safe_date = _sanitize_date_for_filename(date_str)
-    return f"{prefix}_{safe_date}_{batch_num}_X_Madrid_Batch_{batch_num}.xlsx"
+    return f"{FILENAME_PREFIX}_{safe_date}_{FILENAME_SUFFIX}_{batch_num}.xlsx"
 
 @st.cache_data
 def batch_to_xlsx(batch: pd.DataFrame) -> bytes:
     """Write a batch DataFrame to xlsx bytes, forcing TEXT_COLUMNS to text
     format so Excel never converts them to scientific notation.
     Values are stored as plain strings -- no formulas."""
-    # Pre-cast text columns to str so pandas/openpyxl writes a string node
     batch = batch.copy()
     for col in TEXT_COLUMNS:
         if col in batch.columns:
@@ -275,11 +302,28 @@ def batch_to_xlsx(batch: pd.DataFrame) -> bytes:
         for col_name in TEXT_COLUMNS:
             if col_name not in header:
                 continue
-            col_idx = header[col_name]
-            for row in ws.iter_rows(min_row=2, min_col=col_idx, max_col=col_idx):
-                for cell in row:
-                    cell.value         = str(cell.value) if cell.value is not None else ""
-                    cell.number_format = "@"   # @ = Text in Excel
+          # ── Column widths: fixed overrides, auto-size the rest ──────────
+        for col_idx, col_name in enumerate(batch.columns, start=1):
+            if col_name in COLUMN_WIDTH_OVERRIDES:
+                width = COLUMN_WIDTH_OVERRIDES[col_name]
+
+        # ── Header styling ────────────────────────────────────────────────
+        for cell in ws[1]:
+            cell.fill = HEADER_FILL
+            cell.font = HEADER_FONT
+
+        # ── Auto-size columns based on content ───────────────────────────
+        for col_idx, col_name in enumerate(batch.columns, start=1):
+            max_len = max(
+                [len(str(col_name))] + [len(str(v)) for v in batch.iloc[:, col_idx - 1].head(200)]
+            )
+            ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 2, 10), 40)
+
+        # ── Auto-filter on header row (same as Ctrl+Shift+L) ─────────────
+        ws.auto_filter.ref = ws.dimensions
+
+        # ── Freeze header row so it stays visible while scrolling ───────
+        ws.freeze_panes = "A2"
 
     buf.seek(0)
     return buf.read()
@@ -405,13 +449,16 @@ def page_ingest():
             if st.session_state["loaded_file_id"] != file_id:
                 progress = st.progress(0, text="Ingesting file...")
                 raw_df = ingest_file(uploaded_file)
-                progress.progress(50, text=f"Ingested {len(raw_df):,} rows. Mapping to OneProd schema...")
-                st.session_state["working_df"]         = map_drr_to_oneprod(raw_df)
+                progress.progress(10, text=f"Ingested {len(raw_df):,} rows. Mapping to OneProd schema...")
+
+                def _on_map_progress(step, total, message):
+                    progress.progress(10 + int(step / total * 90), text=message)
+
+                st.session_state["working_df"]         = map_drr_to_oneprod(raw_df, progress_cb=_on_map_progress)
                 st.session_state["loaded_file_id"]     = file_id
                 st.session_state["original_row_count"] = len(raw_df)
                 st.session_state["report_date"]        = ""
                 st.session_state["undo_stack"]         = []
-                progress.progress(100, text="Mapping complete.")
                 progress.empty()
 
     if st.session_state["working_df"] is None:
@@ -448,17 +495,19 @@ def page_ingest():
         st.warning(f"{len(dates)} distinct dates found, but the report should only cover one.")
         keep_date = st.selectbox("Keep only this date (deletes all other rows)", dates)
         if st.button("Apply date filter"):
+            st.session_state["report_date"] = keep_date
             mutate_working_df(
                 f"Filtered to date {keep_date}",
                 filter_to_single_date(working_df, keep_date),
             )
-            st.session_state["report_date"] = keep_date
     elif len(dates) == 1:
         st.write(f"Single date in this data: **{dates[0]}**. No filtering needed.")
         if not st.session_state["report_date"]:
             st.session_state["report_date"] = dates[0]
     else:
         st.caption("No Action_Date values found yet.")
+
+    date_finalized = len(dates) == 1
 
     # ── Anomalies ────────────────────────────────────────────────────────────
     st.subheader("Anomalies")
@@ -467,34 +516,26 @@ def page_ingest():
     # ── Batches & download ───────────────────────────────────────────────────
     st.subheader("Batches")
 
-    output_df   = st.session_state["working_df"][ONEPROD_COLUMNS]
-    batches     = split_into_batches(st.session_state["working_df"], BATCH_SIZE)
-    report_date = st.session_state.get("report_date") or (dates[0] if len(dates) == 1 else "NODATE")
-
-    st.write(f"{len(output_df):,} rows -> **{len(batches)} batch(es)** of up to {BATCH_SIZE:,} rows each.")
-
-    with st.expander("Filename settings", expanded=False):
-        new_prefix = st.text_input(
-            "Filename prefix",
-            value=st.session_state["filename_prefix"],
-            help="The full name will be: {prefix}_{date}_{n}_Madrid_Batch_{n}.xlsx",
-        )
-        if new_prefix.strip():
-            st.session_state["filename_prefix"] = new_prefix.strip()
-        st.caption(
-            f"Preview: **{build_batch_filename(st.session_state['filename_prefix'], report_date, 1)}**"
-            + (f", **{build_batch_filename(st.session_state['filename_prefix'], report_date, 2)}**"
-            if len(batches) > 1 else "")
-        )
-
-    if not all_resolved:
-        st.info("Resolve all anomalies above before downloading.")
+    if not date_finalized:
+        st.info("Select and apply a single report date above before batching.")
     else:
-            prefix = st.session_state["filename_prefix"]
-            cols   = st.columns(min(len(batches), 5))
+        output_df   = st.session_state["working_df"][ONEPROD_COLUMNS]
+        batches     = split_into_batches(st.session_state["working_df"], BATCH_SIZE)
+        report_date = st.session_state["report_date"]
+
+        st.write(f"{len(output_df):,} rows -> **{len(batches)} batch(es)** of up to {BATCH_SIZE:,} rows each.")
+        st.caption(
+            f"Preview: **{build_batch_filename(report_date, 1)}**"
+            + (f", **{build_batch_filename(report_date, 2)}**" if len(batches) > 1 else "")
+        )
+
+        if not all_resolved:
+            st.info("Resolve all anomalies above before downloading.")
+        else:
+            cols = st.columns(min(len(batches), 5))
             batch_progress = st.progress(0, text="Preparing batches...")
             for i, batch in enumerate(batches, start=1):
-                filename   = build_batch_filename(prefix, report_date, i)
+                filename   = build_batch_filename(report_date, i)
                 xlsx_bytes = batch_to_xlsx(batch)
                 col        = cols[(i - 1) % len(cols)]
                 col.download_button(
@@ -507,7 +548,6 @@ def page_ingest():
                 col.caption(filename)
                 batch_progress.progress(i / len(batches), text=f"Prepared batch {i} of {len(batches)}")
             batch_progress.empty()
-
 
 # ---------------------------------------------------------------------------
 # PAGE: References (always editable)
