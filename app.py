@@ -47,10 +47,10 @@ TEXT_COLUMNS    = ["Application_Id", "Customer_Id"]   # prevent Excel scientific
 UNCONFIRMED_FIELDS = ['Reminder_Mode', 'Contacted_By']
 FILENAME_PREFIX = "CC"
 FILENAME_SUFFIX = "X_Madrid_Batch"
-HEADER_FILL = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
-HEADER_FONT = Font(bold=True, color="FFFFFF")
+HEADER_FILL = PatternFill(start_color="a6a4a3", end_color="a6a4a3", fill_type="solid")
+HEADER_FONT = Font(bold=True, color="000000")
 COLUMN_WIDTH_OVERRIDES = {
-    "Remarks": 30,
+    "Remarks": 100,
 }
 
 # ---------------------------------------------------------------------------
@@ -302,22 +302,27 @@ def batch_to_xlsx(batch: pd.DataFrame) -> bytes:
         for col_name in TEXT_COLUMNS:
             if col_name not in header:
                 continue
-          # ── Column widths: fixed overrides, auto-size the rest ──────────
+            col_idx = header[col_name]
+            for row in ws.iter_rows(min_row=2, min_col=col_idx, max_col=col_idx):
+                for cell in row:
+                    cell.value         = str(cell.value) if cell.value is not None else ""
+                    cell.number_format = "@"
+
+        # ── Column widths: fixed overrides, auto-size the rest ──────────
         for col_idx, col_name in enumerate(batch.columns, start=1):
             if col_name in COLUMN_WIDTH_OVERRIDES:
                 width = COLUMN_WIDTH_OVERRIDES[col_name]
+            else:
+                max_len = max(
+                    [len(str(col_name))] + [len(str(v)) for v in batch.iloc[:, col_idx - 1].head(200)]
+                )
+                width = min(max(max_len + 2, 10), 40)
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
 
         # ── Header styling ────────────────────────────────────────────────
         for cell in ws[1]:
             cell.fill = HEADER_FILL
             cell.font = HEADER_FONT
-
-        # ── Auto-size columns based on content ───────────────────────────
-        for col_idx, col_name in enumerate(batch.columns, start=1):
-            max_len = max(
-                [len(str(col_name))] + [len(str(v)) for v in batch.iloc[:, col_idx - 1].head(200)]
-            )
-            ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 2, 10), 40)
 
         # ── Auto-filter on header row (same as Ctrl+Shift+L) ─────────────
         ws.auto_filter.ref = ws.dimensions

@@ -28,8 +28,7 @@ SHEET_NAME = "Sheet1"
 # name -> (code_column_letter, description_column_letter, first_data_row)
 TABLE_CONFIG = {
     "STATUS_TO_ACTION_CODE": ("A", "H", 2),
-    "REASON_CODE":           ("J", "K", 3),
-    "ACTION_CODE":           ("O", "P", 2),
+    "REASON_CODE": ("J", "K", 3),
 }
 
 REFERENCE_REGISTRY = TABLE_CONFIG  # kept for compatibility with app.py's naming
