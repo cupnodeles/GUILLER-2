@@ -48,7 +48,6 @@ TEXT_COLUMNS    = ["Application_Id", "Customer_Id"]   # prevent Excel scientific
 UNCONFIRMED_FIELDS = ['Reminder_Mode', 'Contacted_By']
 FILENAME_PREFIX = "CC"
 FILENAME_SUFFIX = "X_Madrid_Batch"
-HEADER_FILL = PatternFill(start_color="a6a4a3", end_color="a6a4a3", fill_type="solid")
 HEADER_FONT = Font(bold=True, color="000000")
 COLUMN_WIDTH_OVERRIDES = {
     "Remarks": 100,
@@ -323,14 +322,10 @@ def batch_to_xlsx(batch: pd.DataFrame) -> bytes:
 
         # ── Header styling ────────────────────────────────────────────────
         for cell in ws[1]:
-            cell.fill = HEADER_FILL
             cell.font = HEADER_FONT
 
         # ── Auto-filter on header row (same as Ctrl+Shift+L) ─────────────
         ws.auto_filter.ref = ws.dimensions
-
-        # ── Freeze header row so it stays visible while scrolling ───────
-        ws.freeze_panes = "A2"
 
     buf.seek(0)
     return buf.read()
