@@ -15,6 +15,7 @@ import re
 
 import pandas as pd
 import streamlit as st
+import msoffcrypto
 
 import references as refs
 from openpyxl.styles import Font, PatternFill
@@ -67,6 +68,7 @@ st.session_state.setdefault("report_date", "")
 st.session_state.setdefault("filename_prefix", "CC")
 st.session_state.setdefault("undo_stack", [])
 st.session_state.setdefault("undo_toast", None)
+st.session_state.setdefault("export_password", "")
 
 # ---------------------------------------------------------------------------
 # REFERENCE CACHE  (avoids re-reading the workbook on every rerun)
@@ -333,6 +335,15 @@ def batch_to_xlsx(batch: pd.DataFrame) -> bytes:
     buf.seek(0)
     return buf.read()
 
+def encrypt_xlsx(xlsx_bytes: bytes, password: str) -> bytes:
+    """Wrap already-built xlsx bytes with Excel's native password-to-open
+    protection, using the same password across every batch (unison)."""
+    office_file = msoffcrypto.OfficeFile(io.BytesIO(xlsx_bytes))
+    encrypted = io.BytesIO()
+    office_file.encrypt(password, encrypted)
+    encrypted.seek(0)
+    return encrypted.read()
+
 
 # ---------------------------------------------------------------------------
 # 4. ANOMALY -> "add to reference" redirect
@@ -534,15 +545,29 @@ def page_ingest():
             + (f", **{build_batch_filename(report_date, 2)}**" if len(batches) > 1 else "")
         )
 
+        st.session_state["export_password"] = st.text_input(
+            "Set a password for the downloaded files (applied to every batch)",
+            value=st.session_state["export_password"],
+            type="password",
+            key="export_password_input",
+            )
+        password_set = bool(st.session_state["export_password"].strip())
+        if not password_set:
+            st.caption("Enter a password above to enable downloads.")
+
         if not all_resolved:
             st.info("Resolve all anomalies above before downloading.")
+        elif not password_set:
+            pass
         else:
             cols = st.columns(min(len(batches), 5))
             batch_progress = st.progress(0, text="Preparing batches...")
             for i, batch in enumerate(batches, start=1):
                 filename   = build_batch_filename(report_date, i)
-                xlsx_bytes = batch_to_xlsx(batch)
+                xlsx_bytes = encrypt_xlsx(batch_to_xlsx(batch), st.session_state["export_password"])
                 col        = cols[(i - 1) % len(cols)]
+
+
                 col.download_button(
                     label     = f"Batch {i}",
                     data      = xlsx_bytes,
@@ -553,6 +578,8 @@ def page_ingest():
                 col.caption(filename)
                 batch_progress.progress(i / len(batches), text=f"Prepared batch {i} of {len(batches)}")
             batch_progress.empty()
+
+        password_set = bool(st.session_state["export_password"].strip())
 
 # ---------------------------------------------------------------------------
 # PAGE: References (always editable)
