@@ -133,7 +133,7 @@ def _zero_like_mask(series: pd.Series) -> pd.Series:
 
 def _compute_action_amount(df: pd.DataFrame) -> pd.Series:
     ptp         = _get_col(df, 'PTP Amount')
-    fallback    = _get_col(df, 'Claim Paid Date')   # CONFIRM: may need to be Claim Paid Amount
+    fallback    = _get_col(df, 'Claim Paid Amount')   # CONFIRM: may need to be Claim Paid Amount
     ptp_is_zero = _zero_like_mask(ptp)
     x           = fallback.where(ptp_is_zero, ptp)
     x_is_zero   = _zero_like_mask(x)
