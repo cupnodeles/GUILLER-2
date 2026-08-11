@@ -68,6 +68,7 @@ st.session_state.setdefault("filename_prefix", "CC")
 st.session_state.setdefault("undo_stack", [])
 st.session_state.setdefault("undo_toast", None)
 st.session_state.setdefault("export_password", "")
+st.session_state.setdefault("show_full_download_warning", False)
 
 # ---------------------------------------------------------------------------
 # REFERENCE CACHE  (avoids re-reading the workbook on every rerun)
@@ -283,7 +284,7 @@ def build_batch_filename(date_str: str, batch_num: int) -> str:
     safe_date = _sanitize_date_for_filename(date_str)
     return f"{FILENAME_PREFIX}_{safe_date}_{FILENAME_SUFFIX}_{batch_num}.xlsx"
 
-@st.cache_data
+@st.cache_data(show_spinner="Preparing file for download...")
 def batch_to_xlsx(batch: pd.DataFrame) -> bytes:
     """Write a batch DataFrame to xlsx bytes, forcing TEXT_COLUMNS to text
     format so Excel never converts them to scientific notation.
@@ -539,7 +540,48 @@ def page_ingest():
             f"Preview: **{build_batch_filename(report_date, 1)}**"
             + (f", **{build_batch_filename(report_date, 2)}**" if len(batches) > 1 else "")
         )
+# ── Full (unbatched) file download — no password required ───────
+        def _full_filename():
+            return (
+                f"{FILENAME_PREFIX}_{_sanitize_date_for_filename(report_date)}_{FILENAME_SUFFIX}_FULL"
+                + ("" if all_resolved else "_WITH_ANOMALIES") + ".xlsx"
+            )
 
+        if all_resolved:
+            with st.spinner(f"Preparing full file ({len(output_df):,} rows) — this can take a minute..."):
+                full_bytes = batch_to_xlsx(output_df)
+            st.download_button(
+                label="Download File (Full)",
+                data=full_bytes,
+                file_name=_full_filename(),
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="dl_full_resolved",
+            )
+        else:
+            if st.button("Download Unresolved File (Full)", key="full_download_btn"):
+                st.session_state["show_full_download_warning"] = True
+
+            if st.session_state["show_full_download_warning"]:
+                st.warning(
+                    "This is not yet a batched version — it is the full file, "
+                    "and it still has unresolved anomalies. Do you wish to proceed?"
+                )
+                proceed = st.checkbox(
+                    "Yes, proceed with the full file despite unresolved anomalies.",
+                    key="confirm_full_with_anomalies",
+                )
+                if proceed:
+                    with st.spinner(f"Preparing full file ({len(output_df):,} rows) — this can take a minute..."):
+                        full_bytes = batch_to_xlsx(output_df)
+                    st.download_button(
+                        label="Confirm: Download Full File",
+                        data=batch_to_xlsx(output_df),
+                        file_name=_full_filename(),
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="dl_full_confirm",
+                    )
+
+        st.divider()
         st.session_state["export_password"] = st.text_input(
             "Set a password for the downloaded files (applied to every batch)",
             value=st.session_state["export_password"],
